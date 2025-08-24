@@ -38,13 +38,18 @@ else:
 
         @app.route('/')
         def index():
-            conversations = defaultdict(lambda: {'messages': [], 'unread_count': 0})
+            # RECURSION FIX: Replaced defaultdict with a standard dictionary
+            # to prevent potential recursion errors in some production environments.
+            conversations = {} 
             try:
                 messages = client.messages.list()
                 for msg in messages:
                     other_number = msg.from_ if msg.to == TWILIO_PHONE_NUMBER else msg.to
                     
-                    # TIMEZONE FIX: Convert all datetime objects to a consistent ISO UTC string
+                    # RECURSION FIX: Manually check if the conversation exists before adding to it.
+                    if other_number not in conversations:
+                        conversations[other_number] = {'messages': [], 'unread_count': 0}
+
                     date_sent_iso = msg.date_sent.isoformat()
                     
                     conversations[other_number]['messages'].append({
@@ -52,19 +57,16 @@ else:
                         'from': msg.from_,
                         'to': msg.to,
                         'direction': 'inbound' if msg.direction == 'inbound' else 'outbound-api',
-                        'date_sent': date_sent_iso, # Use the ISO string
+                        'date_sent': date_sent_iso,
                         'status': msg.status,
                     })
 
                 for number in conversations:
-                    # Sort by the ISO string, which is safe for chronological order
                     conversations[number]['messages'].sort(key=lambda x: x['date_sent'])
 
             except Exception as e:
                 return render_template('error.html', message=f"Error fetching messages from Twilio: {e}")
 
-            # Sort conversations by the most recent message
-            # Filter out any empty conversations that might have been created
             valid_conversations = {k: v for k, v in conversations.items() if v['messages']}
             sorted_conversations = sorted(
                 valid_conversations.items(),
