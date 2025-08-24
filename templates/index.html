@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Twilio SMS Conversations</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+    <style>
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #888; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #555; }
+        .conversation-tab.active { background-color: #e5e7eb; }
+        .unread-dot {
+            width: 10px;
+            height: 10px;
+            background-color: #3b82f6; /* blue-500 */
+            border-radius: 50%;
+        }
+        .unread-count {
+            min-width: 20px;
+            height: 20px;
+            padding: 0 6px;
+            font-size: 12px;
+            font-weight: bold;
+            color: white;
+            background-color: #3b82f6;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .sender-tab { border-bottom: 2px solid transparent; }
+        .sender-tab.active { color: #3b82f6; border-bottom-color: #3b82f6; }
+    </style>
+</head>
+<body class="bg-gray-100 font-sans antialiased">
+    <div class="flex h-screen">
+        <!-- Sidebar -->
+        <aside class="w-1/3 md:w-1/4 bg-white border-r border-gray-200 flex flex-col">
+            <header class="p-4 border-b border-gray-200">
+                <h1 class="text-xl font-bold text-gray-800">Conversations</h1>
+                <p class="text-sm text-gray-500"><span id="conversation-count">{{ conversations|length }}</span> active chats</p>
+            </header>
+            
+            <!-- Conversation List -->
+            <nav id="conversation-list" class="flex-1 overflow-y-auto">
+                {% for number, data in conversations.items() %}
+                <a href="#" class="conversation-tab block p-4 border-b border-gray-200 hover:bg-gray-50" data-conversation-id="{{ number }}">
+                    <div class="flex justify-between items-center">
+                        <p class="font-semibold text-gray-700">{{ number }}</p>
+                        <div class="flex items-center space-x-2">
+                            <div class="unread-dot hidden"></div>
+                            <div class="unread-count hidden">0</div>
+                            <!-- TIMEZONE FIX: Add data attribute for JS formatting -->
+                            <span class="timestamp-preview text-xs text-gray-400" data-iso-date="{{ data.messages[-1].date_sent }}"></span>
+                        </div>
+                    </div>
+                    <p class="text-sm text-gray-600 truncate">{{ data.messages[-1].body }}</p>
+                </a>
+                {% else %}
+                <div id="no-conversations-placeholder" class="p-4 text-center text-gray-500">No conversations found.</div>
+                {% endfor %}
+            </nav>
+            
+            <!-- Single/Bulk Message Section -->
+            <div class="p-4 border-t border-gray-200 bg-gray-50">
+                <div class="flex border-b mb-3">
+                    <button id="single-tab-btn" class="sender-tab active flex-1 py-2 text-sm font-semibold text-gray-700">Single</button>
+                    <button id="bulk-tab-btn" class="sender-tab flex-1 py-2 text-sm font-semibold text-gray-500">Bulk</button>
+                </div>
+                <div id="single-send-panel">
+                    <form id="single-message-form">
+                         <div class="mb-2">
+                            <label class="block text-sm font-medium text-gray-600">Phone Number</label>
+                            <input type="tel" name="phone_number" required class="mt-1 block w-full p-2 border rounded-md" placeholder="+15551234567"/>
+                        </div>
+                        <div class="mb-2">
+                            <label class="block text-sm font-medium text-gray-600">Message</label>
+                            <textarea name="message" rows="3" required class="mt-1 block w-full p-2 border rounded-md" placeholder="Type your message..."></textarea>
+                        </div>
+                        <button type="submit" class="w-full px-4 py-2 bg-blue-500 text-white font-bold rounded-lg hover:bg-blue-600">Send Message</button>
+                    </form>
+                    <div id="single-status" class="mt-2 text-sm text-center"></div>
+                </div>
+                <div id="bulk-send-panel" class="hidden">
+                    <form id="bulk-message-form">
+                        <div class="mb-2">
+                            <label class="block text-sm font-medium text-gray-600">CSV File (must have 'phone' header)</label>
+                            <input type="file" name="csv_file" accept=".csv" required class="mt-1 block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"/>
+                        </div>
+                        <div class="mb-2">
+                            <label class="block text-sm font-medium text-gray-600">Message Template</label>
+                            <textarea name="message_template" rows="3" required class="mt-1 block w-full p-2 border rounded-md" placeholder="Hi {{first_name}}, use {{header}} syntax"></textarea>
+                        </div>
+                        <button type="submit" class="w-full px-4 py-2 bg-blue-500 text-white font-bold rounded-lg hover:bg-blue-600">Send Bulk</button>
+                    </form>
+                    <div id="bulk-status" class="mt-2 text-sm text-center"></div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main chat area -->
+        <main id="chat-area" class="flex-1 flex flex-col">
+            <div id="placeholder" class="flex flex-col justify-center items-center h-full text-gray-500">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-16 w-16 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" /></svg>
+                <h2 class="text-xl">Select a conversation to start chatting</h2>
+            </div>
+        </main>
+    </div>
+
+    <!-- Hidden templates -->
+    <div id="conversation-templates" class="hidden">
+        {% for number, data in conversations.items() %}
+        <div id="conversation-{{ number }}" class="flex flex-col h-full">
+            <header class="p-4 border-b border-gray-200 bg-white shadow-sm"><h2 class="text-lg font-bold text-gray-800">{{ number }}</h2></header>
+            <div class="flex-1 p-4 overflow-y-auto bg-gray-50"><div class="space-y-4">
+                {% for msg in data.messages %}
+                    {% if msg.direction == 'inbound' %}
+                    <div class="flex justify-start"><div class="max-w-xs lg:max-w-md p-3 rounded-lg bg-white shadow"><p class="text-sm text-gray-800">{{ msg.body }}</p><p class="timestamp text-right text-xs text-gray-400 mt-1" data-iso-date="{{ msg.date_sent }}"></p></div></div>
+                    {% else %}
+                    <div class="flex justify-end"><div class="max-w-xs lg:max-w-md p-3 rounded-lg bg-blue-500 text-white shadow"><p class="text-sm">{{ msg.body }}</p><p class="timestamp text-right text-xs text-blue-200 mt-1" data-iso-date="{{ msg.date_sent }}"></p></div></div>
+                    {% endif %}
+                {% endfor %}
+            </div></div>
+            <footer class="p-4 bg-white border-t border-gray-200">
+                <form class="send-message-form flex items-center">
+                    <input type="hidden" name="to_number" value="{{ number }}">
+                    <textarea name="body" class="flex-1 p-2 border rounded-lg" rows="1" placeholder="Type a message..." required></textarea>
+                    <button type="submit" class="ml-4 px-4 py-2 bg-blue-500 text-white font-bold rounded-lg">Send</button>
+                </form>
+            </footer>
+        </div>
+        {% endfor %}
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            const chatArea = document.getElementById('chat-area');
+            const conversationList = document.getElementById('conversation-list');
+            const socket = io();
+
+            // --- TIMEZONE FIX: Centralized date formatting function ---
+            function formatTimestamp(isoString, type = 'full') {
+                const date = new Date(isoString);
+                const options = {
+                    full: { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' },
+                    preview: { month: 'short', day: 'numeric' }
+                };
+                return date.toLocaleString([], options[type]);
+            }
+
+            // --- TIMEZONE FIX: Format all initial timestamps on page load ---
+            document.querySelectorAll('.timestamp').forEach(el => {
+                el.textContent = formatTimestamp(el.dataset.isoDate, 'full');
+            });
+            document.querySelectorAll('.timestamp-preview').forEach(el => {
+                el.textContent = formatTimestamp(el.dataset.isoDate, 'preview');
+            });
+
+            function activateConversation(tab) {
+                document.querySelectorAll('.conversation-tab').forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+                
+                tab.querySelector('.unread-dot').classList.add('hidden');
+                const countEl = tab.querySelector('.unread-count');
+                countEl.classList.add('hidden');
+                countEl.textContent = '0';
+
+                const conversationId = tab.dataset.conversationId;
+                const template = document.getElementById(`conversation-${conversationId}`);
+                if (template) {
+                    chatArea.innerHTML = template.innerHTML;
+                    const messageContainer = chatArea.querySelector('.overflow-y-auto');
+                    if (messageContainer) messageContainer.scrollTop = messageContainer.scrollHeight;
+                    chatArea.querySelector('textarea')?.focus();
+                }
+            }
+            
+            conversationList.addEventListener('click', e => {
+                const tab = e.target.closest('.conversation-tab');
+                if (tab) { e.preventDefault(); activateConversation(tab); }
+            });
+
+            chatArea.addEventListener('submit', e => {
+                const form = e.target.closest('.send-message-form');
+                if (form) {
+                    e.preventDefault();
+                    const to_number = form.querySelector('input[name="to_number"]').value;
+                    const bodyInput = form.querySelector('textarea[name="body"]');
+                    if (bodyInput.value.trim() && to_number) {
+                        socket.emit('send_message', { to: to_number, body: bodyInput.value.trim() });
+                        bodyInput.value = '';
+                    }
+                }
+            });
+
+            socket.on('connect', () => { console.log('Successfully connected to real-time server!'); });
+
+            socket.on('new_message', (payload) => {
+                const { data: msg, conversation_id, unread } = payload;
+                // TIMEZONE FIX: Use the formatting function for new messages
+                const timeString = formatTimestamp(msg.date_sent, 'full');
+                const previewTimeString = formatTimestamp(msg.date_sent, 'preview');
+
+                let conversationTab = document.querySelector(`.conversation-tab[data-conversation-id="${conversation_id}"]`);
+                if (!conversationTab) {
+                    const newTabHtml = `
+                        <a href="#" class="conversation-tab block p-4 border-b border-gray-200 hover:bg-gray-50" data-conversation-id="${conversation_id}">
+                            <div class="flex justify-between items-center">
+                                <p class="font-semibold text-gray-700">${conversation_id}</p>
+                                <div class="flex items-center space-x-2">
+                                    <div class="unread-dot hidden"></div>
+                                    <div class="unread-count hidden">0</div>
+                                    <span class="timestamp-preview text-xs text-gray-400">${previewTimeString}</span>
+                                </div>
+                            </div>
+                            <p class="text-sm text-gray-600 truncate"></p>
+                        </a>`;
+                    conversationList.insertAdjacentHTML('afterbegin', newTabHtml);
+                    conversationTab = conversationList.firstChild;
+
+                    const newTemplateHtml = `<div id="conversation-${conversation_id}" class="flex flex-col h-full"><header class="p-4 border-b bg-white shadow-sm"><h2 class="text-lg font-bold">${conversation_id}</h2></header><div class="flex-1 p-4 overflow-y-auto bg-gray-50"><div class="space-y-4"></div></div><footer class="p-4 bg-white border-t"><form class="send-message-form flex items-center"><input type="hidden" name="to_number" value="${conversation_id}"><textarea name="body" class="flex-1 p-2 border rounded-lg" rows="1" required></textarea><button type="submit" class="ml-4 px-4 py-2 bg-blue-500 text-white font-bold rounded-lg">Send</button></form></footer></div>`;
+                    document.getElementById('conversation-templates').insertAdjacentHTML('beforeend', newTemplateHtml);
+                    
+                    document.getElementById('conversation-count').textContent = document.querySelectorAll('.conversation-tab').length;
+                    document.getElementById('no-conversations-placeholder')?.remove();
+                }
+
+                const messageBubbleHtml = msg.direction === 'inbound'
+                    ? `<div class="flex justify-start"><div class="max-w-xs lg:max-w-md p-3 rounded-lg bg-white shadow"><p class="text-sm text-gray-800">${msg.body}</p><p class="timestamp text-right text-xs text-gray-400 mt-1">${timeString}</p></div></div>`
+                    : `<div class="flex justify-end"><div class="max-w-xs lg:max-w-md p-3 rounded-lg bg-blue-500 text-white shadow"><p class="text-sm">${msg.body}</p><p class="timestamp text-right text-xs text-blue-200 mt-1">${timeString}</p></div></div>`;
+                
+                document.getElementById(`conversation-${conversation_id}`).querySelector('.space-y-4').insertAdjacentHTML('beforeend', messageBubbleHtml);
+
+                conversationTab.querySelector('.text-sm').textContent = msg.body;
+                conversationTab.querySelector('.timestamp-preview').textContent = previewTimeString;
+                conversationList.prepend(conversationTab);
+
+                const isActive = conversationTab.classList.contains('active');
+                if (unread && !isActive) {
+                    const countEl = conversationTab.querySelector('.unread-count');
+                    const newCount = parseInt(countEl.textContent || '0') + 1;
+                    countEl.textContent = newCount;
+                    countEl.classList.remove('hidden');
+                    conversationTab.querySelector('.unread-dot').classList.remove('hidden');
+                }
+
+                if (isActive) {
+                    const messageContainer = chatArea.querySelector('.space-y-4');
+                    if (messageContainer) {
+                        messageContainer.insertAdjacentHTML('beforeend', messageBubbleHtml);
+                        messageContainer.parentElement.scrollTop = messageContainer.parentElement.scrollHeight;
+                    }
+                }
+            });
+
+            const singleTabBtn = document.getElementById('single-tab-btn');
+            const bulkTabBtn = document.getElementById('bulk-tab-btn');
+            const singleSendPanel = document.getElementById('single-send-panel');
+            const bulkSendPanel = document.getElementById('bulk-send-panel');
+            
+            singleTabBtn.addEventListener('click', () => {
+                singleTabBtn.classList.add('active'); bulkTabBtn.classList.remove('active');
+                singleSendPanel.classList.remove('hidden'); bulkSendPanel.classList.add('hidden');
+            });
+            bulkTabBtn.addEventListener('click', () => {
+                bulkTabBtn.classList.add('active'); singleTabBtn.classList.remove('active');
+                bulkSendPanel.classList.remove('hidden'); singleSendPanel.classList.add('hidden');
+            });
+
+            const singleMessageForm = document.getElementById('single-message-form');
+            singleMessageForm.addEventListener('submit', function(e) {
+                e.preventDefault();
+                const phone = this.elements.phone_number.value.trim();
+                const message = this.elements.message.value.trim();
+                if (phone && message) {
+                    socket.emit('send_message', { to: phone, body: message });
+                    this.reset();
+                }
+            });
+
+            const bulkForm = document.getElementById('bulk-message-form');
+            const bulkStatus = document.getElementById('bulk-status');
+            bulkForm.addEventListener('submit', function(e) {
+                e.preventDefault();
+                bulkStatus.textContent = 'Sending...';
+                bulkStatus.classList.remove('text-red-500', 'text-green-500');
+                
+                fetch('/bulk', { method: 'POST', body: new FormData(this) })
+                .then(response => response.json())
+                .then(data => {
+                    if (data.error) {
+                        bulkStatus.textContent = data.error;
+                        bulkStatus.classList.add('text-red-500');
+                    } else {
+                        bulkStatus.textContent = data.success;
+                        bulkStatus.classList.add('text-green-500');
+                        bulkForm.reset();
+                    }
+                })
+                .catch(error => {
+                    bulkStatus.textContent = 'An unexpected error occurred.';
+                    bulkStatus.classList.add('text-red-500');
+                });
+            });
+        });
+    </script>
+</body>
+</html>
