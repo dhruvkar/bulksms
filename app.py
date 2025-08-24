@@ -1,4 +1,10 @@
 # app.py
+
+# DEPLOYMENT FIX: Explicitly apply eventlet monkey-patching at the very top.
+# This is crucial for gunicorn deployments to prevent conflicts with standard libraries.
+import eventlet
+eventlet.monkey_patch()
+
 import os
 import csv
 import io
@@ -170,5 +176,6 @@ def handle_disconnect():
     print('Client disconnected')
 
 if __name__ == '__main__':
-    import eventlet
+    # Note: The eventlet.wsgi.server is for local development.
+    # The gunicorn command in your Render config handles this in production.
     eventlet.wsgi.server(eventlet.listen(('', 5000)), app)
